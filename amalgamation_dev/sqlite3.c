@@ -18,7 +18,7 @@
 ** separate file. This file contains only code for the core SQLite library.
 **
 ** The content in this amalgamation comes from Fossil check-in
-** 4892a3959e1ab0d9329788cc627ef7f52bf6 with changes in files:
+** 931d619c450654bc54ae05a7f23dbf6357b3 with changes in files:
 **
 **    manifest.uuid
 **    
@@ -470,7 +470,7 @@ extern "C" {
 */
 #define SQLITE_VERSION        "3.54.1"
 #define SQLITE_VERSION_NUMBER 3054001
-#define SQLITE_SOURCE_ID      "2026-10-16 14:45:20 4892a3959e1ab0d9329788cc627ef7f52bf6896f975c857d25b1632b31450612"
+#define SQLITE_SOURCE_ID      "2026-10-16 14:45:20 931d619c450654bc54ae05a7f23dbf6357b3bda7fe89af1cce215fcb5ad2086c"
 #define SQLITE_SCM_BRANCH     "branch-3.54"
 #define SQLITE_SCM_TAGS       "release version-3.54.1"
 #define SQLITE_SCM_DATETIME   "2026-10-16T14:45:20.546Z"
@@ -70945,10 +70945,23 @@ static int walWriteOneFrame(
   u8 aFrame[WAL_FRAME_HDRSIZE];   /* Buffer to assemble frame-header in */
   pData = pPage->pData;
   walEncodeFrame(p->pWal, pPage->pgno, nTruncate, pData, aFrame);
-  rc = walWriteToLog(p, aFrame, sizeof(aFrame), iOffset);
-  if( rc ) return rc;
-  /* Write the page data */
-  rc = walWriteToLog(p, pData, p->szPage, iOffset+sizeof(aFrame));
+  if( iOffset<p->iSyncPoint
+   && iOffset+WAL_FRAME_HDRSIZE+p->szPage>=p->iSyncPoint
+  ){
+    /* This padding frame reaches the sync point.  Write it in order, so
+    ** that nothing ahead of the sync point is written after the sync. */
+    rc = walWriteToLog(p, aFrame, sizeof(aFrame), iOffset);
+    if( rc ) return rc;
+    rc = walWriteToLog(p, pData, p->szPage, iOffset+sizeof(aFrame));
+  }else{
+    /* Write the page data before the frame header, so that we do not rely
+    ** on the checksum to detect stale pages on a process exit.  (The cksum
+    ** still comes into play on a power-loss/system-crash but the probability
+    ** of cksum failure is vanishingly small so that is an acceptable risk.) */
+    rc = walWriteToLog(p, pData, p->szPage, iOffset+sizeof(aFrame));
+    if( rc ) return rc;
+    rc = walWriteToLog(p, aFrame, sizeof(aFrame), iOffset);
+  }
   return rc;
 }
 
